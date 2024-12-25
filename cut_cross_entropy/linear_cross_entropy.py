@@ -36,6 +36,7 @@ def linear_cross_entropy(
     shift: bool = False,
     filter_eps: float | str | None = "auto",
     impl: str | LinearCrossEntropyImpl = LCE_IMPL_DEFAULT,
+    fuse_backward: bool = False,
 ) -> torch.Tensor:
     """
     :param filter_eps: The threshold value used to determine which locations can be safely ignored
@@ -56,7 +57,7 @@ def linear_cross_entropy(
 
             assert cce_linear_cross_entropy is not None
             return cce_linear_cross_entropy(
-                e, c, targets, ignore_index, softcap, reduction, shift, filter_eps
+                e, c, targets, ignore_index, softcap, reduction, shift, filter_eps, fuse_backward
             )
         case "torch_compile":
             return torch_compile_linear_cross_entropy(

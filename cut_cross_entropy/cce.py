@@ -25,6 +25,7 @@ class CCEParams:
     filter_eps: float | None
     shift: bool
     batch_shape: torch.Size
+    fuse_backward: bool
 
 
 @torch.compile(fullgraph=True, dynamic=True)
@@ -40,23 +41,49 @@ class LinearCrossEntropyFunction(torch.autograd.Function):
         c: torch.Tensor,
         params: CCEParams,
     ) -> torch.Tensor:
+        fuse_backward = params.fuse_backward
         needs_grad = e.requires_grad or c.requires_grad
         return_logit_avg = needs_grad and params.filter_eps is not None
-
-        ret = cce_lse_forward_kernel(
-            e,
-            c,
-            params.valids,
-            softcap=params.softcap,
-            return_logit_avg=return_logit_avg,
-        )
-        if return_logit_avg:
-            assert isinstance(ret, tuple)
-            lse, logit_avg = ret
+        reduction = params.reduction
+        if not fuse_backward:
+            ret = cce_lse_forward_kernel(
+                e,
+                c,
+                params.valids,
+                softcap=params.softcap,
+                return_logit_avg=return_logit_avg,
+            )
+            if return_logit_avg:
+                assert isinstance(ret, tuple)
+                lse, logit_avg = ret
+            else:
+                assert isinstance(ret, torch.Tensor)
+                lse = ret
+                logit_avg = None
         else:
-            assert isinstance(ret, torch.Tensor)
-            lse = ret
+            lse = torch.fill_(torch.empty((e.size(0),), device="cuda", dtype=torch.float32), -float("inf"))
             logit_avg = None
+            if reduction == "mean":
+                grad_scale = 1 / lse.numel()
+            elif reduction == "sum":
+                grad_scale = 1.0
+            elif reduction == "none":
+                grad_scale = 1.0
+            else:
+                raise ValueError(f"Unknown reduction {reduction}")
+            de, dc = cce_backward_kernel(
+                torch.ones_like(lse),
+                e,
+                c,
+                lse,
+                params.valids,
+                params.softcap,
+                params.filter_eps,
+                targets=params.targets,
+                shift=params.shift,
+                vocab_ordering=None,
+                grad_scale=grad_scale,
+            )
 
         neg_dot = indexed_neg_dot_forward_kernel(
             e, c, params.targets, params.shift, params.valids, params.softcap, lse.dtype
@@ -64,7 +91,6 @@ class LinearCrossEntropyFunction(torch.autograd.Function):
 
         nll = neg_dot.add_(lse)
 
-        reduction = params.reduction
         if reduction == "mean":
             loss = nll.mean()
         elif reduction == "sum":
@@ -73,15 +99,21 @@ class LinearCrossEntropyFunction(torch.autograd.Function):
             loss = handle_reduction_none(params.batch_shape, params.valids, params.shift, nll)
         else:
             raise ValueError(f"Unknown reduction {reduction}")
-
-        ctx.save_for_backward(e, c, lse, params.targets, params.valids, logit_avg)
+        if fuse_backward:
+            ctx.save_for_backward(e, c, lse, dc, de, logit_avg)
+        else:
+            ctx.save_for_backward(e, c, lse, params.targets, params.valids, logit_avg)
         ctx.params = params
 
         return loss
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None]:
-        h, w, lse, targets, valids, logit_avg = ctx.saved_tensors
+        if ctx.params.fuse_backward:
+            e, c, lse, dc, de, logit_avg = ctx.saved_tensors
+            return de, dc, None
+        else:
+            h, w, lse, targets, valids, logit_avg = ctx.saved_tensors
 
         if logit_avg is not None:
             vocab_ordering = sort_logit_avg(logit_avg)
@@ -99,7 +131,7 @@ class LinearCrossEntropyFunction(torch.autograd.Function):
             grad_out = grad_out.view(-1)
         else:
             raise ValueError(f"Unknown reduction {reduction}")
-
+        lse.fill_(-float("inf"))
         de, dc = cce_backward_kernel(
             grad_out,
             h,
@@ -141,6 +173,7 @@ def cce_linear_cross_entropy(
     reduction: str = "mean",
     shift: bool = False,
     filter_eps: float | str | None = "auto",
+    fuse_backward: bool = False,
 ) -> torch.Tensor:
     """
     :param filter_eps: The threshold value used to determine which locations can be safely ignored
@@ -176,5 +209,6 @@ def cce_linear_cross_entropy(
             _handle_eps(filter_eps, e.dtype),
             shift,
             batch_shape,
+            fuse_backward,
         ),
     )

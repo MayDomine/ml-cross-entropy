@@ -60,6 +60,8 @@ def benchmark(
     elif isinstance(kinds, str):
         kinds = kinds.split(",")
 
+    kinds = ["loss-fw-bw"]
+
     if test_data is None:
         test_data = ["gemma2", "llama3", "mistral-nemo", "phi3.5"]
     elif isinstance(test_data, str):
@@ -70,13 +72,17 @@ def benchmark(
     all_stats = []
 
     for this_test_data in tqdm.tqdm(test_data, desc="Data source", disable=len(test_data) == 1):
-        gen = data.generator(this_test_data)
+        # gen = data.generator(this_test_data)
         for rep in tqdm.trange(n_rep + 1, desc="Repetition"):
-            D = gen(dtype=dtype)
+            # D = gen(dtype=dtype)
             for kind in tqdm.tqdm(kinds, desc="Benchmark kind", disable=len(kinds) == 1):
-                E, C, T = D.embedding, D.classifier, D.targets
+                # E, C, T = D.embedding, D.classifier, D.targets
+                E = torch.randn(4096, 4096, dtype=dtype, device='cuda')
+                C = torch.randn(150000, 4096, dtype=dtype, device='cuda')
+                T = torch.randint(0, 150000, (4096,), dtype=torch.long, device='cuda')
 
-                this_softcap = softcap if softcap is not None else D.softcap
+
+                this_softcap = False
 
                 kwargs: dict[str, Any] = {"softcap": this_softcap}
                 if kind == "loss-fw":
@@ -102,7 +108,7 @@ def benchmark(
                     stats = memory.Stats.measure(
                         baseline
                         if m == "baseline"
-                        else functools.partial(linear_cross_entropy, impl=m),
+                        else functools.partial(linear_cross_entropy, impl=m, fuse_backward=True),
                         *args,
                         n_iteration=n_iteration if rep > 0 else 1,
                         **kwargs,

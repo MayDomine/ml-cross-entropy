@@ -6,6 +6,7 @@ import triton.language as tl
 from cut_cross_entropy.tl_autotune import cce_backward_autotune
 from cut_cross_entropy.tl_utils import (
     b_bin_fn,
+    tl_logaddexp,
     tl_and_reduce_fn,
     tl_lock_add,
     tl_softcapping,
@@ -66,6 +67,7 @@ def _cce_backward_kernel(
     E,
     C,
     LSE,
+    locks,
     dOut,
     grad_scale,
     Valids,
@@ -89,6 +91,7 @@ def _cce_backward_kernel(
     stride_cd,
     stride_vb,
     filter_eps,
+    num_locks,
     B_BIN,
     BLOCK_B: tl.constexpr,
     BLOCK_V: tl.constexpr,
@@ -141,14 +144,34 @@ def _cce_backward_kernel(
         e_ptrs += BLOCK_D * stride_ed
         c_ptrs += BLOCK_D * stride_cd
 
+
+    off_b = pid_b * BLOCK_B + tl.arange(0, BLOCK_B)
+    o_mask = off_b < B
+    v_mask = (pid_v * BLOCK_V + tl.arange(0, BLOCK_V)) < V
+    logits = tl.where(v_mask[None, :], accum, -float("inf"))
     if HAS_SOFTCAP:
-        accum = tl_softcapping(accum, softcap)
+        logits = tl_softcapping(logits, softcap)
 
+    this_mx = tl.max(logits, axis=1)
+    e2 = tl.exp(logits - this_mx[:, None])
+    this_lse = this_mx + tl.log(tl.sum(e2, axis=1))
     if HAS_VALIDS:
-        lse = tl.load(LSE + (pid_b * BLOCK_B + tl.arange(0, BLOCK_B)) % B)
+        lse_ptrs = LSE + (pid_b * BLOCK_B + tl.arange(0, BLOCK_B)) % B
     else:
-        lse = tl.load(LSE + offs_b)
+        lse_ptrs = LSE + offs_b
 
+
+    this_locks = locks + (pid_b // tl.cdiv(B, BLOCK_B * num_locks))
+
+    while tl.atomic_cas(this_locks, 0, 1) == 1:
+        pass
+    lse = tl.load(lse_ptrs, mask=o_mask, other=0.0, eviction_policy="evict_last")
+    lse = tl_logaddexp(lse, this_lse)
+    tl.store(lse_ptrs, lse)
+    tl.atomic_xchg(this_locks, 0)
+    tl.debug_barrier()
+    lse = tl.load(lse_ptrs)
+    
     d_accum = tl.exp(accum - lse[:, None])
 
     if HAS_TARGETS:
@@ -294,10 +317,17 @@ def cce_backward_kernel(
     de_locks = e.new_zeros((triton.cdiv(B, nd_locks), nd_locks), dtype=torch.int32)
     dc_locks = c.new_zeros((triton.cdiv(c.size(0), nd_locks), nd_locks), dtype=torch.int32)
 
+    locks = e.new_full(
+        (triton.cdiv(B, 128),),
+        0,
+        dtype=torch.uint32,
+    )
+
     _cce_backward_kernel[grid](
         e,
         c,
         lse,
+        locks,
         do,
         grad_scale,
         valids,
@@ -321,6 +351,7 @@ def cce_backward_kernel(
         c.stride(1),
         1 if valids is None else valids.stride(0),
         filter_eps,
+        num_locks=locks.size(0),
         B_BIN=b_bin_fn(B),
         SHIFT=shift,
     )

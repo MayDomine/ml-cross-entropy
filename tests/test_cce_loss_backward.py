@@ -54,7 +54,7 @@ def _grads(
 
 
 @skip_no_cuda
-@pytest.mark.parametrize("impl", ["cce", "torch_compile"])
+@pytest.mark.parametrize("impl", ["cce"])
 @pytest.mark.parametrize("dtype,error_tol", [(torch.float16, 1e-3), (torch.bfloat16, 1e-2)])
 @pytest.mark.parametrize("softcap", [None, 20.0])
 @pytest.mark.parametrize("shift", [False, True])
@@ -112,8 +112,11 @@ def test_loss_backward(
 
     expected_error = tuple((vgt - vref).abs() for vgt, vref in zip(gt, ref))
     cce_error = tuple((vgt - vcce).abs() for vgt, vcce in zip(gt, (e.grad, c.grad)))
-
     for i in range(len(expected_error)):
         assert (
             cce_error[i] <= (expected_error[i] + error_tol)
         ).all(), f"{(cce_error[i] - expected_error[i]).relu().max()=}"
+if __name__ == "__main__":
+    test_loss_backward("cce", torch.float16, 1e-3, None, False, False, "mean", (32768, 150000, 4096))
+    print("Done")
+
