@@ -355,5 +355,4 @@ def cce_backward_kernel(
         B_BIN=b_bin_fn(B),
         SHIFT=shift,
     )
-
     return de, dc

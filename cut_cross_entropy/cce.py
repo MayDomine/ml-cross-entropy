@@ -72,7 +72,7 @@ class LinearCrossEntropyFunction(torch.autograd.Function):
             else:
                 raise ValueError(f"Unknown reduction {reduction}")
             de, dc = cce_backward_kernel(
-                torch.ones_like(lse),
+                torch.tensor(1, device="cuda", dtype=torch.float32),
                 e,
                 c,
                 lse,

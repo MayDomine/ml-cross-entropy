@@ -78,8 +78,8 @@ def benchmark(
             for kind in tqdm.tqdm(kinds, desc="Benchmark kind", disable=len(kinds) == 1):
                 # E, C, T = D.embedding, D.classifier, D.targets
                 E = torch.randn(4096, 4096, dtype=dtype, device='cuda')
-                C = torch.randn(150000, 4096, dtype=dtype, device='cuda')
-                T = torch.randint(0, 150000, (4096,), dtype=torch.long, device='cuda')
+                C = torch.randn(32000, 4096, dtype=dtype, device='cuda')
+                T = torch.randint(0, 32000, (4096,), dtype=torch.long, device='cuda')
 
 
                 this_softcap = False
